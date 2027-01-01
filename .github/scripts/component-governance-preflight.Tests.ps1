@@ -117,4 +117,83 @@ Describe "Component Governance preflight authentication" {
 
         Assert-MockCalled Invoke-RestMethod -Times 0 -Exactly -Scope It
     }
+
+    It "maps location keys for all active alerts using the selected snapshot" {
+        $env:ADO_GOVERNANCE_BEARER_TOKEN = "test-bearer"
+        Mock Invoke-WebRequest {
+            if ($Uri -like "*SnapshotTypes*") {
+                return @{
+                    Content = '{"value":[{"typeId":42,"buildType":"/247975/production","externalTrackingState":"production","latestScanDate":"2026-01-01T00:00:00Z"}]}'
+                    Headers = @{}
+                }
+            }
+            return @{
+                Content = '{"value":[{"id":1,"type":"security","alertState":"active","component":{"locationLookupKey":"example 1.0.0 -Npm"}},{"id":2,"type":"security","alertState":"active","component":{"locationLookupKey":"missing 2.0.0 -Npm"}},{"id":3,"type":"security","alertState":"active","component":{}}]}'
+                Headers = @{}
+            }
+        }
+        Mock Invoke-RestMethod {
+            return '{"sourceDirectory":"C:\\__w\\1\\s","sourceFileRoot":"C:\\__w\\1\\s","componentLocations":{"example 1.0.0 -Npm":[{"filePath":"/one/yarn.lock"},{"filePath":"/two/yarn.lock"},{"filePath":"/one/yarn.lock"}]}}' | ConvertFrom-Json
+        } -ParameterFilter { $Uri -like "*ComponentLocationsFile*" }
+
+        & $preflightPath -OutputPath $outputPath -UseAzureCliAuthentication
+
+        Assert-MockCalled Invoke-RestMethod -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Uri -like "*ComponentLocationsFile?snapshotTypeId=42" -and
+            $Headers.Authorization -eq "Bearer test-bearer"
+        }
+        $payload = Get-Content -LiteralPath $outputPath -Raw | ConvertFrom-Json
+        $payload.alerts[0].locationStatus | Should Be "found"
+        @($payload.alerts[0].detectedPaths).Count | Should Be 2
+        $payload.alerts[0].detectedPaths[0] | Should Be "/one/yarn.lock"
+        $payload.alerts[0].detectedPaths[1] | Should Be "/two/yarn.lock"
+        $payload.alerts[1].locationStatus | Should Be "unknown"
+        @($payload.alerts[1].detectedPaths).Count | Should Be 0
+        $payload.alerts[2].locationStatus | Should Be "unknown"
+    }
+
+    It "rejects malformed matching locations instead of reporting an empty result" {
+        $env:ADO_GOVERNANCE_BEARER_TOKEN = "test-bearer"
+        Mock Invoke-WebRequest {
+            if ($Uri -like "*SnapshotTypes*") {
+                return @{
+                    Content = '{"value":[{"typeId":42,"buildType":"/247975/production","externalTrackingState":"production","latestScanDate":"2026-01-01T00:00:00Z"}]}'
+                    Headers = @{}
+                }
+            }
+            return @{
+                Content = '{"value":[{"id":1,"type":"security","alertState":"active","component":{"locationLookupKey":"example 1.0.0 -Npm"}}]}'
+                Headers = @{}
+            }
+        }
+        Mock Invoke-RestMethod {
+            return '{"componentLocations":{"example 1.0.0 -Npm":[{"filePath":""}]}}' | ConvertFrom-Json
+        } -ParameterFilter { $Uri -like "*ComponentLocationsFile*" }
+
+        { & $preflightPath -OutputPath $outputPath -UseAzureCliAuthentication } | Should Throw "invalid location"
+        Test-Path -LiteralPath $outputPath | Should Be $false
+        Get-Content -LiteralPath $env:GITHUB_ENV -Raw | Should Match "CG_LIVE_ALERTS_STATUS=unavailable"
+    }
+
+    It "fails preflight when the locations file cannot be retrieved" {
+        $env:ADO_GOVERNANCE_BEARER_TOKEN = "test-bearer"
+        Mock Invoke-WebRequest {
+            if ($Uri -like "*SnapshotTypes*") {
+                return @{
+                    Content = '{"value":[{"typeId":42,"buildType":"/247975/production","externalTrackingState":"production","latestScanDate":"2026-01-01T00:00:00Z"}]}'
+                    Headers = @{}
+                }
+            }
+            return @{
+                Content = '{"value":[{"id":1,"type":"security","alertState":"active","component":{"locationLookupKey":"example 1.0.0 -Npm"}}]}'
+                Headers = @{}
+            }
+        }
+        Mock Invoke-RestMethod { throw "location request failed" } -ParameterFilter {
+            $Uri -like "*ComponentLocationsFile*"
+        }
+
+        { & $preflightPath -OutputPath $outputPath -UseAzureCliAuthentication } | Should Throw "location request failed"
+        Test-Path -LiteralPath $outputPath | Should Be $false
+    }
 }

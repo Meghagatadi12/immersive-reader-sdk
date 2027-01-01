@@ -153,11 +153,48 @@ try {
     $alertsUri = "$serviceRoot/$encodedProject/_apis/ComponentGovernance/GovernedRepositories/$($repository.id)/Alerts" +
         "?api-version=$apiVersion&snapshotTypeId=$($snapshot.typeId)&alertState=Active&includeDevelopmentDependencies=true"
     $alertsResponse = Invoke-GovernancePagedGet -Uri $alertsUri -Headers $headers
-    $alerts = @(
+    $activeAlerts = @(
         $alertsResponse.value |
             Where-Object { $_.type -eq "security" -and $_.alertState -eq "active" } |
-            Sort-Object -Property id |
+            Sort-Object -Property id
+    )
+
+    $locations = $null
+    if ($activeAlerts.Count -gt 0) {
+        $locationsUri = "$serviceRoot/$encodedProject/_apis/ComponentGovernance/GovernedRepositories/$($repository.id)/ComponentLocationsFile" +
+            "?snapshotTypeId=$($snapshot.typeId)"
+        $locationsDocument = Invoke-GovernanceGet -Uri $locationsUri -Headers $headers
+        if ($locationsDocument -isnot [pscustomobject] -or
+            $locationsDocument.componentLocations -isnot [pscustomobject]) {
+            throw "Component Governance returned an invalid component locations file."
+        }
+        $locations = $locationsDocument.componentLocations
+    }
+
+    $alerts = @(
+        $activeAlerts |
             ForEach-Object {
+                $paths = @()
+                $locationStatus = "unknown"
+                $lookupKey = [string]$_.component.locationLookupKey
+                if (-not [string]::IsNullOrWhiteSpace($lookupKey)) {
+                    $entry = $locations.PSObject.Properties[$lookupKey]
+                    if ($null -ne $entry) {
+                        if ($entry.Value -isnot [array]) {
+                            throw "Component Governance returned invalid locations for '$lookupKey'."
+                        }
+                        foreach ($location in $entry.Value) {
+                            if ($null -eq $location -or $location.filePath -isnot [string] -or
+                                [string]::IsNullOrWhiteSpace($location.filePath)) {
+                                throw "Component Governance returned an invalid location for '$lookupKey'."
+                            }
+                            $paths += $location.filePath
+                        }
+                        if ($paths.Count -gt 0) {
+                            $locationStatus = "found"
+                        }
+                    }
+                }
                 [ordered]@{
                     alertId = [string]$_.id
                     key = $_.key
@@ -167,6 +204,8 @@ try {
                     discoveredDate = $_.discoveredDate
                     registrationId = $_.registrationId
                     component = $_.component
+                    detectedPaths = @($paths | Select-Object -Unique)
+                    locationStatus = $locationStatus
                     registrationMetadata = $_.registrationMetadata
                     advisorySources = $_.sources
                     identifiers = $_.additionalProperties.identifiers

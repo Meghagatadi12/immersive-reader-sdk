@@ -38,6 +38,10 @@ in chat. GitHub Actions secrets are not inherited by local sessions.
 
 The preflight throws on failure. Treat a failed invocation as unavailable
 alerts, not as zero alerts, and do not use any output from that invocation.
+For active alerts, it reads the selected snapshot's ComponentLocationsFile and
+joins each alert's `component.locationLookupKey` to its `detectedPaths`.
+An alert with `locationStatus: unknown` has no verified location; do not infer
+that it has no affected files or automatically remediate it.
 
 ## Alert contract
 
@@ -93,6 +97,9 @@ Do not infer scope from a directory name or lockfile entry alone.
 5. Require the payload count to equal the number of normalized active security
    alerts. If the payload is unavailable or invalid, stop without modifying
    files or creating a pull request.
+6. Preserve each alert's `detectedPaths` from the payload. Treat missing or
+   unknown locations as inconclusive, and verify the scanned source revision
+   before mapping them to this checkout.
 
 Deduplicate alerts by advisory, package, detected version, and detected paths.
 
